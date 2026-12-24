@@ -68,7 +68,16 @@ jobs:
           cmake -S td -B td-host-build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release
           cmake --build td-host-build --target prepare_cross_compiling -j"$(nproc)"
-          tar -czf td-codegen-cache.tar.gz -C td td/generate/auto
+          (
+            cd td
+            mapfile -t AUTO_DIRS < <(find . -type d -path '*/generate/auto' | sort)
+            echo "Archiving generated dirs: ${AUTO_DIRS[*]}"
+            if [ ! -f "tdutils/generate/auto/extension_to_mime_type.cpp" ]; then
+              echo "ERROR: tdutils/generate/auto/extension_to_mime_type.cpp missing!" >&2
+              exit 1
+            fi
+            tar -czf "${GITHUB_WORKSPACE}/td-codegen-cache.tar.gz" "${AUTO_DIRS[@]}"
+          )
 
       - name: Upload generated TL sources
         uses: actions/upload-artifact@v4
