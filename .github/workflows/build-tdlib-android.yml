@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       tdlib_ref:
-        description: "TDLib git ref (commit SHA, tag, or branch)"
+        description: "TDLib git ref (tdlib/td uses 'master', NOT 'main')"
         required: false
         default: "master"
       openssl_version:
@@ -31,18 +31,37 @@ permissions:
 jobs:
   prepare-cross-compiling:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Install host build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y gperf cmake ninja-build zlib1g-dev libssl-dev php-cli
+          sudo apt-get install -y gperf cmake ninja-build zlib1g-dev libssl-dev php-cli git
+
+      - name: Resolve TDLib git ref
+        id: resolve-ref
+        env:
+          REQUESTED_REF: ${{ inputs.tdlib_ref || 'master' }}
+        run: |
+          REF="${REQUESTED_REF}"
+          if [ "${REF}" = "main" ]; then
+            echo "::warning::tdlib/td uses 'master' (not 'main'); switching to 'master'."
+            REF="master"
+          fi
+          echo "ref=${REF}" >> "${GITHUB_OUTPUT}"
 
       - name: Checkout TDLib
-        uses: actions/checkout@v4
-        with:
-          repository: tdlib/td
-          ref: ${{ inputs.tdlib_ref || 'master' }}
-          path: td
+        env:
+          TDLIB_REF: ${{ steps.resolve-ref.outputs.ref }}
+        run: |
+          git clone --depth 1 --branch "${TDLIB_REF}" https://github.com/tdlib/td.git td \
+            || {
+              rm -rf td
+              git init td
+              git -C td remote add origin https://github.com/tdlib/td.git
+              git -C td fetch --depth 1 origin "${TDLIB_REF}"
+              git -C td checkout FETCH_HEAD
+            }
 
       - name: Run TDLib host code generation (prepare_cross_compiling)
         run: |
@@ -61,6 +80,7 @@ jobs:
   build-abi:
     needs: prepare-cross-compiling
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -78,12 +98,30 @@ jobs:
         with:
           path: tygram
 
+      - name: Resolve TDLib git ref
+        id: resolve-ref
+        env:
+          REQUESTED_REF: ${{ inputs.tdlib_ref || 'master' }}
+        run: |
+          REF="${REQUESTED_REF}"
+          if [ "${REF}" = "main" ]; then
+            echo "::warning::tdlib/td uses 'master' (not 'main'); switching to 'master'."
+            REF="master"
+          fi
+          echo "ref=${REF}" >> "${GITHUB_OUTPUT}"
+
       - name: Checkout TDLib
-        uses: actions/checkout@v4
-        with:
-          repository: tdlib/td
-          ref: ${{ inputs.tdlib_ref || 'master' }}
-          path: td
+        env:
+          TDLIB_REF: ${{ steps.resolve-ref.outputs.ref }}
+        run: |
+          git clone --depth 1 --branch "${TDLIB_REF}" https://github.com/tdlib/td.git td \
+            || {
+              rm -rf td
+              git init td
+              git -C td remote add origin https://github.com/tdlib/td.git
+              git -C td fetch --depth 1 origin "${TDLIB_REF}"
+              git -C td checkout FETCH_HEAD
+            }
 
       - name: Download generated TL sources
         uses: actions/download-artifact@v4
@@ -111,7 +149,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: openssl-out-${{ matrix.abi }}
-          key: openssl-${{ inputs.openssl_version || '3.4.0' }}-${{ matrix.abi }}-r27c-api24
+          key: openssl-${{ inputs.openssl_version || '3.4.0' }}-${{ matrix.abi }}-${{ inputs.ndk_version || 'r27c' }}-api24
 
       - name: Cross-compile OpenSSL (${{ matrix.abi }})
         if: steps.cache-openssl.outputs.cache-hit != 'true'
@@ -174,6 +212,7 @@ jobs:
             -DANDROID_PLATFORM=android-24 \
             -DANDROID_STL=c++_static \
             -DTDLIB_SOURCE_DIR="${GITHUB_WORKSPACE}/td" \
+            -DTDLIB_BUILD_DIR="${GITHUB_WORKSPACE}/td-build-${ABI}" \
             -DTDLIB_SHARED_LIB="${GITHUB_WORKSPACE}/jniLibs/${ABI}/libtdjson.so"
           cmake --build "jni-build-${ABI}" -j"$(nproc)"
           cp "jni-build-${ABI}/libtygram_tdjson_jni.so" "jniLibs/${ABI}/libtygram_tdjson_jni.so"
@@ -194,6 +233,8 @@ jobs:
     steps:
       - name: Checkout Tygram repo
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Download all ABI artifacts
         uses: actions/download-artifact@v4
@@ -224,6 +265,7 @@ jobs:
           git add app/src/main/jniLibs/
           if ! git diff --cached --quiet; then
             git commit -m "chore(tdlib): bundle prebuilt Android libtdjson.so + JNI wrapper"
+            git pull --rebase
             git push
           else
             echo "No binary changes to commit."

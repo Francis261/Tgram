@@ -8,6 +8,9 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 if(NOT DEFINED TDLIB_SOURCE_DIR)
     message(FATAL_ERROR "TDLIB_SOURCE_DIR must point to the TDLib repository root.")
 endif()
+if(NOT DEFINED TDLIB_BUILD_DIR)
+    message(FATAL_ERROR "TDLIB_BUILD_DIR must point to the TDLib CMake build directory for this ABI.")
+endif()
 if(NOT DEFINED TDLIB_SHARED_LIB)
     message(FATAL_ERROR "TDLIB_SHARED_LIB must point to the compiled libtdjson.so for this ABI.")
 endif()
@@ -18,7 +21,10 @@ set_target_properties(tdjson PROPERTIES
 )
 
 add_library(tygram_tdjson_jni SHARED tdjson_jni_wrapper.cpp)
-target_include_directories(tygram_tdjson_jni PRIVATE "${TDLIB_SOURCE_DIR}")
+target_include_directories(tygram_tdjson_jni PRIVATE
+    "${TDLIB_SOURCE_DIR}"
+    "${TDLIB_BUILD_DIR}"
+)
 target_link_libraries(tygram_tdjson_jni PRIVATE tdjson)
 
 # Ensure 16 KB ELF alignment for Android 15+ / Google Play compliance.
