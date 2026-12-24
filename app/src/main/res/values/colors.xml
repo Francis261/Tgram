@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="tygram_black">#FF000000</color>
+    <color name="tygram_surface">#FF0F0F13</color>
+    <color name="tygram_white">#FFFFFFFF</color>
+    <color name="tygram_blue">#FF3B82F6</color>
+    <color name="tygram_indigo">#FF6C5CE7</color>
+</resources>

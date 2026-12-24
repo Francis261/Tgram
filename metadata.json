@@ -1,0 +1,6 @@
+{
+  "name": "Tygram",
+  "description": "Premium dark Telegram-based messaging platform with a dedicated social feed, smart folders, automation rules, downloads, bookmarks, privacy lock, and optional AI assistant.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
