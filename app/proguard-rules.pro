@@ -19,3 +19,8 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+
+# Preserve native TDLib JNI bridge class and external method signatures
+-keep class com.example.data.telegram.TdLibNativeBridge {
+    native <methods>;
+}

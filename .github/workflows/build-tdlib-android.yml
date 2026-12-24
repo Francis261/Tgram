@@ -1,0 +1,230 @@
+name: Build TDLib Android (libtdjson.so)
+
+on:
+  workflow_dispatch:
+    inputs:
+      tdlib_ref:
+        description: "TDLib git ref (commit SHA, tag, or branch)"
+        required: false
+        default: "master"
+      openssl_version:
+        description: "OpenSSL version to cross-compile for Android"
+        required: false
+        default: "3.4.0"
+      ndk_version:
+        description: "Android NDK version (e.g. r27c)"
+        required: false
+        default: "r27c"
+      commit_to_repo:
+        description: "Commit compiled .so files into app/src/main/jniLibs/?"
+        type: boolean
+        required: false
+        default: false
+  push:
+    paths:
+      - ".github/workflows/build-tdlib-android.yml"
+      - "native/android/**"
+
+permissions:
+  contents: write
+
+jobs:
+  prepare-cross-compiling:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install host build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gperf cmake ninja-build zlib1g-dev libssl-dev php-cli
+
+      - name: Checkout TDLib
+        uses: actions/checkout@v4
+        with:
+          repository: tdlib/td
+          ref: ${{ inputs.tdlib_ref || 'master' }}
+          path: td
+
+      - name: Run TDLib host code generation (prepare_cross_compiling)
+        run: |
+          cmake -S td -B td-host-build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release
+          cmake --build td-host-build --target prepare_cross_compiling -j"$(nproc)"
+          tar -czf td-codegen-cache.tar.gz -C td td/generate/auto
+
+      - name: Upload generated TL sources
+        uses: actions/upload-artifact@v4
+        with:
+          name: td-codegen-cache
+          path: td-codegen-cache.tar.gz
+          retention-days: 3
+
+  build-abi:
+    needs: prepare-cross-compiling
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - abi: arm64-v8a
+            openssl_target: android-arm64
+          - abi: armeabi-v7a
+            openssl_target: android-arm
+          - abi: x86_64
+            openssl_target: android-x86_64
+
+    steps:
+      - name: Checkout Tygram repo
+        uses: actions/checkout@v4
+        with:
+          path: tygram
+
+      - name: Checkout TDLib
+        uses: actions/checkout@v4
+        with:
+          repository: tdlib/td
+          ref: ${{ inputs.tdlib_ref || 'master' }}
+          path: td
+
+      - name: Download generated TL sources
+        uses: actions/download-artifact@v4
+        with:
+          name: td-codegen-cache
+          path: .
+
+      - name: Restore generated TL sources
+        run: tar -xzf td-codegen-cache.tar.gz -C td
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gperf cmake ninja-build perl make curl
+
+      - name: Set up Android NDK
+        id: setup-ndk
+        uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: ${{ inputs.ndk_version || 'r27c' }}
+          add-to-path: false
+
+      - name: Cache OpenSSL for ${{ matrix.abi }}
+        id: cache-openssl
+        uses: actions/cache@v4
+        with:
+          path: openssl-out-${{ matrix.abi }}
+          key: openssl-${{ inputs.openssl_version || '3.4.0' }}-${{ matrix.abi }}-r27c-api24
+
+      - name: Cross-compile OpenSSL (${{ matrix.abi }})
+        if: steps.cache-openssl.outputs.cache-hit != 'true'
+        env:
+          OPENSSL_VERSION: ${{ inputs.openssl_version || '3.4.0' }}
+          ANDROID_NDK_ROOT: ${{ steps.setup-ndk.outputs.ndk-path }}
+          OSSL_TARGET: ${{ matrix.openssl_target }}
+          OUT_DIR: ${{ github.workspace }}/openssl-out-${{ matrix.abi }}
+        run: |
+          curl -fSL "https://github.com/openssl/openssl/releases/download/openssl-${OPENSSL_VERSION}/openssl-${OPENSSL_VERSION}.tar.gz" \
+            -o openssl.tar.gz
+          tar -xzf openssl.tar.gz
+          cd "openssl-${OPENSSL_VERSION}"
+          export PATH="${ANDROID_NDK_ROOT}/toolchains/llvm/prebuilt/linux-x86_64/bin:${PATH}"
+          ./Configure "${OSSL_TARGET}" \
+            -D__ANDROID_API__=24 \
+            no-shared no-tests no-ui-console no-asm \
+            --prefix="${OUT_DIR}" \
+            --openssldir="${OUT_DIR}/ssl"
+          make -j"$(nproc)"
+          make install_sw
+
+      - name: Cross-compile libtdjson.so (${{ matrix.abi }})
+        env:
+          ANDROID_NDK_ROOT: ${{ steps.setup-ndk.outputs.ndk-path }}
+          OPENSSL_DIR: ${{ github.workspace }}/openssl-out-${{ matrix.abi }}
+          ABI: ${{ matrix.abi }}
+        run: |
+          cmake -S td -B "td-build-${ABI}" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_TOOLCHAIN_FILE="${ANDROID_NDK_ROOT}/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI="${ABI}" \
+            -DANDROID_PLATFORM=android-24 \
+            -DANDROID_STL=c++_static \
+            -DOPENSSL_ROOT_DIR="${OPENSSL_DIR}" \
+            -DOPENSSL_INCLUDE_DIR="${OPENSSL_DIR}/include" \
+            -DOPENSSL_CRYPTO_LIBRARY="${OPENSSL_DIR}/lib/libcrypto.a" \
+            -DOPENSSL_SSL_LIBRARY="${OPENSSL_DIR}/lib/libssl.a" \
+            -DCMAKE_SHARED_LINKER_FLAGS="-Wl,-z,max-page-size=16384" \
+            -DTD_ENABLE_JNI=OFF \
+            -DTD_INSTALL_STATIC_LIBRARIES=OFF
+          cmake --build "td-build-${ABI}" --target tdjson -j"$(nproc)"
+
+      - name: Build libtygram_tdjson_jni.so wrapper (${{ matrix.abi }})
+        env:
+          ANDROID_NDK_ROOT: ${{ steps.setup-ndk.outputs.ndk-path }}
+          ABI: ${{ matrix.abi }}
+        run: |
+          TDLIB_SO="$(find "td-build-${ABI}" -name 'libtdjson.so' | head -n 1)"
+          if [ -z "${TDLIB_SO}" ]; then
+            echo "ERROR: libtdjson.so not found in td-build-${ABI}" >&2
+            exit 1
+          fi
+          mkdir -p "jniLibs/${ABI}"
+          cp "${TDLIB_SO}" "jniLibs/${ABI}/libtdjson.so"
+          cmake -S tygram/native/android -B "jni-build-${ABI}" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_TOOLCHAIN_FILE="${ANDROID_NDK_ROOT}/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI="${ABI}" \
+            -DANDROID_PLATFORM=android-24 \
+            -DANDROID_STL=c++_static \
+            -DTDLIB_SOURCE_DIR="${GITHUB_WORKSPACE}/td" \
+            -DTDLIB_SHARED_LIB="${GITHUB_WORKSPACE}/jniLibs/${ABI}/libtdjson.so"
+          cmake --build "jni-build-${ABI}" -j"$(nproc)"
+          cp "jni-build-${ABI}/libtygram_tdjson_jni.so" "jniLibs/${ABI}/libtygram_tdjson_jni.so"
+          # Strip debug symbols to shrink APK size
+          "${ANDROID_NDK_ROOT}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" \
+            "jniLibs/${ABI}/libtdjson.so" "jniLibs/${ABI}/libtygram_tdjson_jni.so"
+
+      - name: Upload ${{ matrix.abi }} libs
+        uses: actions/upload-artifact@v4
+        with:
+          name: jnilibs-${{ matrix.abi }}
+          path: jniLibs/${{ matrix.abi }}/*.so
+          retention-days: 14
+
+  package-jnilibs:
+    needs: build-abi
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Tygram repo
+        uses: actions/checkout@v4
+
+      - name: Download all ABI artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: jnilibs-*
+          path: downloaded
+
+      - name: Assemble jniLibs layout
+        run: |
+          mkdir -p app/src/main/jniLibs/arm64-v8a app/src/main/jniLibs/armeabi-v7a app/src/main/jniLibs/x86_64
+          cp downloaded/jnilibs-arm64-v8a/*.so app/src/main/jniLibs/arm64-v8a/
+          cp downloaded/jnilibs-armeabi-v7a/*.so app/src/main/jniLibs/armeabi-v7a/
+          cp downloaded/jnilibs-x86_64/*.so app/src/main/jniLibs/x86_64/
+          ls -lh app/src/main/jniLibs/*/*.so
+
+      - name: Upload combined tygram-tdlib-jnilibs artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: tygram-tdlib-jnilibs
+          path: app/src/main/jniLibs/
+          retention-days: 30
+
+      - name: Optionally commit compiled .so files into repo
+        if: ${{ inputs.commit_to_repo == true }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add app/src/main/jniLibs/
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(tdlib): bundle prebuilt Android libtdjson.so + JNI wrapper"
+            git push
+          else
+            echo "No binary changes to commit."
+          fi

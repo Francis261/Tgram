@@ -13,24 +13,31 @@ TELEGRAM_API_HASH=<your api_hash from https://my.telegram.org>
 
 `TelegramApiConfig` reads both via `BuildConfig.TELEGRAM_API_ID` and `BuildConfig.TELEGRAM_API_HASH`. Neither value is ever logged or displayed in the UI.
 
-## 2. Enabling Live Android TDLib (`libtdjson.so`)
+## 2. Enabling Live Android TDLib (`libtdjson.so` + `libtygram_tdjson_jni.so`)
 
 `AppContainer` automatically switches from `LocalTdLibClient` to `NativeTdLibClient` when:
-1. `libtdjson.so` is loaded via `TdLibNativeBridge` (`System.loadLibrary("tdjson")`), and
+1. Both `libtdjson.so` and `libtygram_tdjson_jni.so` load via `TdLibNativeBridge`, and
 2. `TelegramApiConfig.isConfigured` is `true`.
 
-Steps in local Android Studio:
-1. Build or download official TDLib 1.8.x Android binaries (`arm64-v8a`, `armeabi-v7a`, `x86_64`) per https://core.telegram.org/tdlib/docs/.
-2. Place `libtdjson.so` into:
-   - `app/src/main/jniLibs/arm64-v8a/libtdjson.so`
-   - `app/src/main/jniLibs/armeabi-v7a/libtdjson.so`
-   - `app/src/main/jniLibs/x86_64/libtdjson.so`
-3. Add the matching JNI wrapper (`app/src/main/cpp/tdjson_jni.cpp`) exporting:
-   - `Java_com_example_data_telegram_TdLibNativeBridge_tdJsonClientCreate`
-   - `Java_com_example_data_telegram_TdLibNativeBridge_tdJsonClientSend`
-   - `Java_com_example_data_telegram_TdLibNativeBridge_tdJsonClientReceive`
-   - `Java_com_example_data_telegram_TdLibNativeBridge_tdJsonClientDestroy`
-4. Verify in **Settings → TDLib Connection Info** that `Native libtdjson.so Loaded` reports **Yes** and `API Credentials` reports **Configured via BuildConfig**.
+### Automated build via GitHub Actions (recommended)
+1. Push this repository to GitHub.
+2. Open **Actions → Build TDLib Android (libtdjson.so) → Run workflow**.
+   - Optionally check **Commit compiled `.so` files into `app/src/main/jniLibs/`** to have the workflow commit the binaries straight back to your repo.
+   - Or leave it unchecked and download the **`tygram-tdlib-jnilibs`** artifact when the run finishes (or fetch it via `gh run download <run-id> -n tygram-tdlib-jnilibs -D app/src/main/jniLibs`).
+3. The workflow runs TDLib's host code generation (`prepare_cross_compiling`), cross-compiles OpenSSL and `libtdjson.so` with **16 KB ELF page alignment** for `arm64-v8a`, `armeabi-v7a`, and `x86_64`, and builds `libtygram_tdjson_jni.so` from `native/android/`.
+
+### Expected `jniLibs` layout
+- `app/src/main/jniLibs/arm64-v8a/{libtdjson.so,libtygram_tdjson_jni.so}`
+- `app/src/main/jniLibs/armeabi-v7a/{libtdjson.so,libtygram_tdjson_jni.so}`
+- `app/src/main/jniLibs/x86_64/{libtdjson.so,libtygram_tdjson_jni.so}`
+
+The C++ JNI wrapper in `native/android/tdjson_jni_wrapper.cpp` exports:
+- `Java_com_example_data_telegram_TdLibNativeBridge_tdJsonClientCreate`
+- `Java_com_example_data_telegram_TdLibNativeBridge_tdJsonClientSend`
+- `Java_com_example_data_telegram_TdLibNativeBridge_tdJsonClientReceive`
+- `Java_com_example_data_telegram_TdLibNativeBridge_tdJsonClientDestroy`
+
+Verify in **Settings → TDLib Connection Info** that `Native libtdjson.so Loaded` reports **Yes** and `API Credentials` reports **Configured via BuildConfig**.
 
 ## 3. Kotlin Multiplatform & iOS Target (Requires macOS + Xcode)
 

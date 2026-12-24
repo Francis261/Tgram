@@ -38,16 +38,29 @@ data class TdLibDiagnostics(
 )
 
 /**
- * JNI bridge contract for native TDLib (`libtdjson.so`).
- * Safely detects absence of the native C++ binary without crashing.
+ * JNI bridge contract for native TDLib (`libtdjson.so` + `libtygram_tdjson_jni.so`).
+ * Safely detects absence of the native C++ binaries without crashing.
  */
 object TdLibNativeBridge {
-    val isLoaded: Boolean = try {
+    val isCoreLoaded: Boolean = try {
         System.loadLibrary("tdjson")
         true
     } catch (_: UnsatisfiedLinkError) {
         false
     } catch (_: SecurityException) {
+        false
+    }
+
+    val isLoaded: Boolean = if (isCoreLoaded) {
+        try {
+            System.loadLibrary("tygram_tdjson_jni")
+            true
+        } catch (_: UnsatisfiedLinkError) {
+            false
+        } catch (_: SecurityException) {
+            false
+        }
+    } else {
         false
     }
 
